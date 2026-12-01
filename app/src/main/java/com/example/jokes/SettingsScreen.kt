@@ -16,7 +16,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.jokes.data.BackupFileInfo
 import com.example.jokes.data.DataStoreManager
-import com.example.jokes.data.JokeApiRepository
 import com.example.jokes.data.JokeBackupManager
 import com.example.jokes.data.JokeRepository
 import com.example.jokes.data.SharedPreferencesManager
@@ -28,7 +27,11 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun SettingsScreen(dataStore: DataStoreManager, onBack: () -> Unit) {
+fun SettingsScreen(
+    dataStore: DataStoreManager,
+    jokeRepository: JokeRepository,
+    onBack: () -> Unit
+) {
     ScreenLifecycleLogger("SettingsFragment")
 
     val context = LocalContext.current
@@ -171,8 +174,12 @@ fun SettingsScreen(dataStore: DataStoreManager, onBack: () -> Unit) {
                 onClick = {
                     scope.launch {
                         isBackupBusy = true
-                        val jokes = JokeApiRepository.loadJokes(context, 10)
-                            .getOrElse { JokeRepository.jokes }
+                        val jokes = jokeRepository.getStoredJokes()
+                        if (jokes.isEmpty()) {
+                            Toast.makeText(context, "В базе нет сохранённых шуток", Toast.LENGTH_SHORT).show()
+                            isBackupBusy = false
+                            return@launch
+                        }
                         JokeBackupManager.createBackup(context, jokes)
                             .onSuccess {
                                 Toast.makeText(context, "Файл сохранён в Downloads", Toast.LENGTH_SHORT).show()

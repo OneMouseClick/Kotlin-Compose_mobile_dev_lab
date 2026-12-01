@@ -15,6 +15,9 @@ class SharedPreferencesManager(context: Context) {
     val age: String
         get() = preferences.getString(KEY_AGE, "").orEmpty()
 
+    val currentPage: Int
+        get() = preferences.getInt(KEY_CURRENT_PAGE, JokeRepository.DEFAULT_PAGE)
+
     fun saveProfile(name: String, gender: String, age: String) {
         preferences.edit()
             .putString(KEY_NAME, name)
@@ -23,10 +26,17 @@ class SharedPreferencesManager(context: Context) {
             .apply()
     }
 
+    fun saveCurrentPage(pageNumber: Int) {
+        preferences.edit()
+            .putInt(KEY_CURRENT_PAGE, pageNumber)
+            .apply()
+    }
+
     private companion object {
         const val PREFERENCES_NAME = "user_profile"
         const val KEY_NAME = "profile_name"
         const val KEY_GENDER = "profile_gender"
         const val KEY_AGE = "profile_age"
+        const val KEY_CURRENT_PAGE = "current_page"
     }
 }

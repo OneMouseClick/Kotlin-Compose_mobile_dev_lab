@@ -4,8 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -13,111 +15,122 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.jokes.data.Joke
-import com.example.jokes.data.JokeApiRepository
 import com.example.jokes.data.JokeRepository
+import com.example.jokes.data.SharedPreferencesManager
+import com.example.jokes.data.local.JokePageSource
 import com.example.jokes.navigation.ScreenLifecycleLogger
 import kotlinx.coroutines.launch
 
-private const val JOKES_PER_PAGE = 3
+private const val JOKES_PER_PAGE = JokeRepository.PAGE_SIZE
+private const val FALLBACK_MESSAGE =
+    "Подборка заполнена локальными шутками. Нажмите «Обновить», чтобы загрузить из API."
 
 @Composable
-fun ContentScreen(onSettings: () -> Unit, onBack: () -> Unit) {
+fun ContentScreen(
+    jokeRepository: JokeRepository,
+    onSettings: () -> Unit,
+    onBack: () -> Unit
+) {
     ScreenLifecycleLogger("ContentFragment")
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var jokes by remember { mutableStateOf<List<Joke>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(false) }
-    var isOfflineFallback by remember { mutableStateOf(false) }
+    val preferences = remember { SharedPreferencesManager(context) }
+    var pageNumber by remember { mutableIntStateOf(preferences.currentPage) }
+    var isLoading by remember { mutableStateOf(true) }
+    var isRefreshing by remember { mutableStateOf(false) }
     var offlineMessage by remember { mutableStateOf<String?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val offlineJokes = JokeRepository.jokes
+    var menuExpanded by remember { mutableStateOf(false) }
+    var newPageInput by remember { mutableStateOf("") }
+    var createError by remember { mutableStateOf<String?>(null) }
+    var isCreating by remember { mutableStateOf(false) }
 
-    fun addRandomOfflineJokes() {
-        val usedIds = jokes.map { it.id }.toMutableSet()
-        var nextId = (usedIds.maxOrNull() ?: 0) + 1
-        val newJokes = offlineJokes
-            .shuffled()
-            .take(JOKES_PER_PAGE)
-            .map { joke ->
-                while (nextId in usedIds) nextId++
-                val newJoke = joke.copy(id = nextId)
-                usedIds += nextId
-                nextId++
-                newJoke
-            }
-        jokes = jokes + newJokes
+    val jokesState = remember(pageNumber) { mutableStateOf<List<Joke>>(emptyList()) }
+    val jokes = jokesState.value
+
+    val pageSources by remember { jokeRepository.observePageSources() }
+        .collectAsState(initial = emptyMap<Int, JokePageSource>())
+    val pageNumbers = pageSources.keys.sorted()
+    val pageSource = pageSources[pageNumber]
+
+    fun selectPage(target: Int) {
+        if (target == pageNumber) return
+        isLoading = true
+        offlineMessage = null
+        pageNumber = target
+        preferences.saveCurrentPage(target)
     }
 
-    suspend fun loadInitialJokes() {
+    suspend fun loadInitial() {
+        offlineMessage = null
         isLoading = true
-        errorMessage = null
-
-        JokeApiRepository.loadJokes(context, JOKES_PER_PAGE)
-            .onSuccess {
-                jokes = it
-                isOfflineFallback = false
-                offlineMessage = null
+        jokeRepository.loadInitialPage(pageNumber, JOKES_PER_PAGE)
+            .onSuccess { source ->
+                offlineMessage = when (source) {
+                    JokePageSource.FALLBACK -> FALLBACK_MESSAGE
+                    JokePageSource.API -> null
+                }
             }
             .onFailure {
-                jokes = offlineJokes.take(JOKES_PER_PAGE)
-                isOfflineFallback = true
-                offlineMessage = "Нет подключения к интернету. Показаны сохранённые шутки."
+                offlineMessage = "Не удалось загрузить подборку №$pageNumber."
             }
-
         isLoading = false
     }
 
-    suspend fun retryConnection() {
-        isLoading = true
-        errorMessage = null
-
-        JokeApiRepository.loadJokes(context, JOKES_PER_PAGE)
-            .onSuccess { newJokes ->
-                val existingIds = jokes.map { it.id }.toSet()
-                jokes = jokes + newJokes.filter { it.id !in existingIds }
-                isOfflineFallback = false
-                offlineMessage = null
+    suspend fun refresh() {
+        isRefreshing = true
+        createError = null
+        jokeRepository.refreshPage(pageNumber, JOKES_PER_PAGE)
+            .onSuccess { source ->
+                offlineMessage = when (source) {
+                    JokePageSource.FALLBACK -> FALLBACK_MESSAGE
+                    JokePageSource.API -> null
+                }
             }
             .onFailure {
-                offlineMessage = "Нет подключения к интернету. Показаны сохранённые шутки."
+                offlineMessage = "Не удалось обновить подборку. Показаны сохранённые шутки."
             }
-
-        isLoading = false
+        isRefreshing = false
     }
 
-    suspend fun loadMoreJokes() {
-        isLoading = true
-        errorMessage = null
-
-        if (isOfflineFallback) {
-            addRandomOfflineJokes()
-        } else {
-            JokeApiRepository.loadJokes(context, JOKES_PER_PAGE)
-                .onSuccess { newJokes ->
-                    val existingIds = jokes.map { it.id }.toSet()
-                    val uniqueJokes = newJokes.filter { it.id !in existingIds }
-                    if (uniqueJokes.isEmpty()) {
-                        errorMessage = "Новых шуток не найдено. Попробуйте ещё раз."
-                    } else {
-                        jokes = jokes + uniqueJokes
-                    }
-                }
-                .onFailure {
-                    isOfflineFallback = true
-                    offlineMessage = "Нет подключения к интернету. Показаны сохранённые шутки."
-                    addRandomOfflineJokes()
-                }
+    suspend fun createPage() {
+        val target = newPageInput.toIntOrNull()
+        if (target == null) {
+            createError = "Введите номер подборки"
+            return
         }
-
-        isLoading = false
+        if (target <= 0) {
+            createError = "Номер должен быть положительным"
+            return
+        }
+        createError = null
+        isCreating = true
+        try {
+            jokeRepository.createPage(target, JOKES_PER_PAGE)
+                .onSuccess {
+                    menuExpanded = false
+                    newPageInput = ""
+                    isLoading = true
+                    pageNumber = target
+                    preferences.saveCurrentPage(target)
+                }
+                .onFailure { error ->
+                    createError = error.message ?: "Не удалось создать подборку"
+                }
+        } finally {
+            isCreating = false
+        }
     }
 
-    LaunchedEffect(Unit) {
-        loadInitialJokes()
+    LaunchedEffect(pageNumber) {
+        launch {
+            jokeRepository.observePage(pageNumber).collect { jokesState.value = it }
+        }
+        loadInitial()
     }
 
     Column(
@@ -145,12 +158,18 @@ fun ContentScreen(onSettings: () -> Unit, onBack: () -> Unit) {
                 Text("Назад")
             }
             Spacer(Modifier.width(12.dp))
-            Text(
-                "Шутки",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Шутки",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "Подборка №$pageNumber • по $JOKES_PER_PAGE шутки",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             FilledTonalButton(
                 onClick = onSettings,
                 modifier = Modifier.size(48.dp),
@@ -162,6 +181,112 @@ fun ContentScreen(onSettings: () -> Unit, onBack: () -> Unit) {
                     modifier = Modifier.size(24.dp)
                 )
             }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = {
+                        createError = null
+                        menuExpanded = true
+                    },
+                    enabled = !isLoading && !isRefreshing && !isCreating,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Загрузить ещё")
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false }
+                ) {
+                    if (pageNumbers.isEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text("Подборок пока нет") },
+                            onClick = {}
+                        )
+                    } else {
+                        pageNumbers.forEach { number ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (number == pageNumber) "Подборка №$number (текущая)"
+                                        else "Подборка №$number"
+                                    )
+                                },
+                                enabled = !isCreating,
+                                onClick = {
+                                    menuExpanded = false
+                                    selectPage(number)
+                                }
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .widthIn(min = 260.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = newPageInput,
+                                onValueChange = { value ->
+                                    if (value.all(Char::isDigit)) {
+                                        newPageInput = value.take(6)
+                                        createError = null
+                                    }
+                                },
+                                label = { Text("Номер") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { scope.launch { createPage() } },
+                                enabled = newPageInput.isNotBlank() && !isCreating
+                            ) {
+                                Text(if (isCreating) "Создание..." else "Создать подборку")
+                            }
+                        }
+                        createError?.let { error ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                error,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = { scope.launch { refresh() } },
+                enabled = !isLoading && !isRefreshing && !isCreating,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(if (isRefreshing) "Обновление..." else "Обновить")
+            }
+        }
+
+        if (pageSource == JokePageSource.FALLBACK) {
+            Text(
+                "Источник: локальные шутки",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
         }
 
         if (isLoading && jokes.isEmpty()) {
@@ -184,9 +309,15 @@ fun ContentScreen(onSettings: () -> Unit, onBack: () -> Unit) {
             ) {
                 Text("Нет данных", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))
-                Text(offlineMessage ?: errorMessage ?: "Проверьте подключение к интернету", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    offlineMessage ?: "Проверьте подключение к интернету",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = { scope.launch { retryConnection() } }) { Text("Повторить") }
+                Button(
+                    onClick = { scope.launch { loadInitial() } },
+                    enabled = !isLoading
+                ) { Text("Повторить") }
             }
         } else {
             if (offlineMessage != null) {
@@ -202,18 +333,12 @@ fun ContentScreen(onSettings: () -> Unit, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { scope.launch { retryConnection() } }) {
-                        Text("Повторить")
+                    if (pageSource != JokePageSource.FALLBACK) {
+                        TextButton(onClick = { scope.launch { refresh() } }) {
+                            Text("Повторить")
+                        }
                     }
                 }
-            }
-            if (errorMessage != null) {
-                Text(
-                    errorMessage.orEmpty(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                )
             }
 
             LazyColumn(
@@ -222,16 +347,6 @@ fun ContentScreen(onSettings: () -> Unit, onBack: () -> Unit) {
             ) {
                 items(jokes, key = { it.id }) { joke -> JokeCard(joke) }
                 item {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { scope.launch { loadMoreJokes() } },
-                        enabled = !isLoading,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(8.dp)
-                    ) {
-                        Text(if (isLoading) "Загрузка..." else "Загрузить ещё")
-                    }
                     Spacer(Modifier.height(88.dp))
                 }
             }
